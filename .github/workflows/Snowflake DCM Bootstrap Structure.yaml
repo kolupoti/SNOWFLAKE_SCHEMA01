@@ -4,26 +4,27 @@ name: Snowflake DCM - Bootstrap Structure
 on:
   workflow_dispatch:
     inputs:
+
       root_name:
-        description: "Root folder name: Example DCM_RAW_DB_CDGC"
+        description: "1) Root folder name: Example DCM_RAW_DB_CDGC"
         required: true
         type: string
         default: "DCM_RAW_DB_CDGC"
 
       sub_folder:
-        description: "Sub folder name: Example DCM_RAW_DB_CDGC"
+        description: "2) Sub folder name: Example DCM_RAW_DB_CDGC"
         required: true
         type: string
         default: "DCM_RAW_DB_CDGC"
 
       database_name:
-        description: "Database name: Example DCM_RAW_DB"
+        description: "3) Database name: Example DCM_RAW_DB"
         required: true
         type: string
         default: "DCM_RAW_DB"
 
       schema_name:
-        description: "Schema name: Example CDGC"
+        description: "4) Schema name: Example CDGC"
         required: true
         type: string
         default: "CDGC"
@@ -33,23 +34,23 @@ permissions:
 
 jobs:
   bootstrap:
-    name: Create Snowflake DCM Structure
+    name: Bootstrap DCM Project Structure
     runs-on: ubuntu-latest
 
     steps:
 
-      # ======================================
+      # ==========================================
       # STEP 1: Checkout Repository
-      # ======================================
+      # ==========================================
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
           ref: ${{ github.ref_name }}
           persist-credentials: true
 
-      # ======================================
-      # STEP 2: Validate Input Parameters
-      # ======================================
+      # ==========================================
+      # STEP 2: Validate Inputs
+      # ==========================================
       - name: Validate Input Parameters
         shell: bash
         env:
@@ -68,23 +69,23 @@ jobs:
           do
             if [[ ! "$name" =~ ^[A-Za-z0-9_-]+$ ]]; then
               echo "ERROR: Invalid input: $name"
-              echo "Allowed characters: A-Z, a-z, 0-9, _ and -"
+              echo "Allowed characters: letters, numbers, underscore and hyphen."
               exit 1
             fi
           done
 
-          echo "======================================"
-          echo " Input Parameters"
-          echo "======================================"
-          echo "Root folder name : $ROOT_NAME"
-          echo "Sub folder name  : $SUB_FOLDER"
-          echo "Database name    : $DATABASE_NAME"
-          echo "Schema name      : $SCHEMA_NAME"
-          echo "======================================"
+          echo "=========================================="
+          echo "Snowflake DCM Bootstrap Parameters"
+          echo "=========================================="
+          echo "1) Root folder name : $ROOT_NAME"
+          echo "2) Sub folder name  : $SUB_FOLDER"
+          echo "3) Database name    : $DATABASE_NAME"
+          echo "4) Schema name      : $SCHEMA_NAME"
+          echo "=========================================="
 
-      # ======================================
-      # STEP 3: Create DCM Directory Structure
-      # ======================================
+      # ==========================================
+      # STEP 3: Create Directory Structure
+      # ==========================================
       - name: Create DCM Directory Structure
         shell: bash
         env:
@@ -105,7 +106,6 @@ jobs:
 
           echo "Creating DCM project directories..."
 
-          # Create directory structure
           mkdir -p "$DEFINITIONS_DIR"
           mkdir -p "$OUT_DIR"
           mkdir -p "$MACROS_DIR"
@@ -113,9 +113,9 @@ jobs:
           # Create manifest.yml
           touch "$PROJECT_DIR/manifest.yml"
 
-          # ==================================
-          # ROOT README
-          # ==================================
+          # ======================================
+          # Root README.md
+          # ======================================
           cat > "$ROOT_DIR/README.md" <<EOF
           # $ROOT_NAME
 
@@ -124,25 +124,25 @@ jobs:
           ## Project Information
 
           - Root Folder: $ROOT_NAME
-          - Project Folder: $SUB_FOLDER
+          - Sub Folder: $SUB_FOLDER
           - Database: $DATABASE_NAME
           - Schema: $SCHEMA_NAME
           EOF
 
-          # ==================================
-          # PROJECT README
-          # ==================================
+          # ======================================
+          # Project README.md
+          # ======================================
           cat > "$PROJECT_DIR/README.md" <<EOF
           # $SUB_FOLDER
 
-          Snowflake Data Cloud Management (DCM) Project.
+          Snowflake Data Cloud Management Project.
 
           ## Configuration
 
           - Database: $DATABASE_NAME
           - Schema: $SCHEMA_NAME
 
-          ## Directory Structure
+          ## Directories
 
           - manifest.yml: DCM project manifest
           - sources/definitions: Snowflake object definitions
@@ -150,9 +150,9 @@ jobs:
           - macros: Reusable SQL macros
           EOF
 
-          # ==================================
-          # OUT README
-          # ==================================
+          # ======================================
+          # Out README.md
+          # ======================================
           cat > "$OUT_DIR/README.md" <<EOF
           # DCM Output
 
@@ -160,9 +160,9 @@ jobs:
           DCM plan results and deployment artifacts.
           EOF
 
-          # ==================================
-          # MACROS README
-          # ==================================
+          # ======================================
+          # Macros README.md
+          # ======================================
           cat > "$MACROS_DIR/README.md" <<EOF
           # DCM Macros
 
@@ -172,23 +172,23 @@ jobs:
 
           echo "DCM directory structure created successfully."
 
-      # ======================================
-      # STEP 4: Display Generated Structure
-      # ======================================
+      # ==========================================
+      # STEP 4: Display Directory Structure
+      # ==========================================
       - name: Display Generated Structure
         shell: bash
         env:
           ROOT_NAME: ${{ inputs.root_name }}
         run: |
-          echo "======================================"
-          echo " Generated DCM Project Structure"
-          echo "======================================"
+          echo "=========================================="
+          echo "Generated DCM Project Structure"
+          echo "=========================================="
 
           find "$GITHUB_WORKSPACE/$ROOT_NAME" -print | sort
 
-      # ======================================
+      # ==========================================
       # STEP 5: Commit and Push to GitHub
-      # ======================================
+      # ==========================================
       - name: Commit and Push Structure
         shell: bash
         env:
@@ -204,13 +204,13 @@ jobs:
           git add -- "$ROOT_NAME"
 
           if git diff --cached --quiet; then
-            echo "No changes detected."
+            echo "No changes detected. Nothing to commit."
           else
             git commit -m "Bootstrap Snowflake DCM project: $SUB_FOLDER"
 
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
 
-          echo "======================================"
-          echo " DCM Bootstrap Completed Successfully"
-          echo "======================================"
+          echo "=========================================="
+          echo "DCM Bootstrap Completed Successfully"
+          echo "=========================================="
