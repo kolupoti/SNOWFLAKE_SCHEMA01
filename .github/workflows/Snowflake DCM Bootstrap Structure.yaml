@@ -1,0 +1,180 @@
+
+name: Snowflake DCM - Bootstrap Structure
+
+on:
+  workflow_dispatch:
+    inputs:
+      root_name:
+        description: "Root folder name"
+        required: true
+        type: string
+        default: "DCM_RAW_DB_CDGC"
+
+      sub_folder:
+        description: "DCM project sub folder name"
+        required: true
+        type: string
+        default: "DCM_RAW_DB_CDGC"
+
+      database_name:
+        description: "Snowflake database name"
+        required: true
+        type: string
+        default: "DCM_RAW_DB"
+
+      schema_name:
+        description: "Snowflake schema name"
+        required: true
+        type: string
+        default: "CDGC"
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap:
+    name: Create DCM Project Structure
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # Step 1: Checkout repository
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      # Step 2: Read and validate inputs
+      - name: Validate Inputs
+        shell: bash
+        env:
+          ROOT_NAME: ${{ inputs.root_name }}
+          SUB_FOLDER: ${{ inputs.sub_folder }}
+          DATABASE_NAME: ${{ inputs.database_name }}
+          SCHEMA_NAME: ${{ inputs.schema_name }}
+        run: |
+          set -euo pipefail
+
+          for name in \
+            "$ROOT_NAME" \
+            "$SUB_FOLDER" \
+            "$DATABASE_NAME" \
+            "$SCHEMA_NAME"
+          do
+            if [[ ! "$name" =~ ^[A-Za-z0-9_-]+$ ]]; then
+              echo "ERROR: Invalid input: $name"
+              echo "Allowed characters: letters, numbers, _ and -"
+              exit 1
+            fi
+          done
+
+          echo "All inputs validated successfully."
+
+      # Step 3: Create directory structure
+      - name: Create DCM Directory Structure
+        shell: bash
+        env:
+          ROOT_NAME: ${{ inputs.root_name }}
+          SUB_FOLDER: ${{ inputs.sub_folder }}
+          DATABASE_NAME: ${{ inputs.database_name }}
+          SCHEMA_NAME: ${{ inputs.schema_name }}
+        run: |
+          set -euo pipefail
+
+          ROOT_DIR="$GITHUB_WORKSPACE/$ROOT_NAME"
+          PROJECT_DIR="$ROOT_DIR/$SUB_FOLDER"
+
+          DEFINITIONS_DIR="$PROJECT_DIR/sources/definitions/$DATABASE_NAME/$SCHEMA_NAME"
+
+          OUT_DIR="$PROJECT_DIR/out"
+          MACROS_DIR="$PROJECT_DIR/macros"
+
+          # Create directories
+          mkdir -p "$DEFINITIONS_DIR"
+          mkdir -p "$OUT_DIR"
+          mkdir -p "$MACROS_DIR"
+
+          # Create project files
+          touch "$PROJECT_DIR/manifest.yml"
+
+          # Root README
+          cat > "$ROOT_DIR/README.md" <<EOF
+          # $ROOT_NAME
+
+          Snowflake DCM Git Repository.
+
+          ## Project Information
+
+          - Project: $SUB_FOLDER
+          - Database: $DATABASE_NAME
+          - Schema: $SCHEMA_NAME
+          EOF
+
+          # Project README
+          cat > "$PROJECT_DIR/README.md" <<EOF
+          # $SUB_FOLDER
+
+          Snowflake Data Cloud Management Project.
+
+          ## Configuration
+
+          - Database: $DATABASE_NAME
+          - Schema: $SCHEMA_NAME
+
+          ## Directory Structure
+
+          - sources/definitions: Snowflake object definitions
+          - out: DCM generated output
+          - macros: Reusable SQL macros
+          EOF
+
+          # Output README
+          cat > "$OUT_DIR/README.md" <<EOF
+          # DCM Output
+
+          This directory is reserved for generated DCM
+          plan results and deployment artifacts.
+          EOF
+
+          # Macros README
+          cat > "$MACROS_DIR/README.md" <<EOF
+          # DCM Macros
+
+          Store reusable SQL macros and environment
+          transformations in this directory.
+          EOF
+
+          echo "DCM project structure created successfully."
+
+      # Step 4: Display generated structure
+      - name: Display Directory Structure
+        shell: bash
+        env:
+          ROOT_NAME: ${{ inputs.root_name }}
+        run: |
+          echo "Generated DCM Structure:"
+          find "$GITHUB_WORKSPACE/$ROOT_NAME" -print | sort
+
+      # Step 5: Commit and push generated structure
+      - name: Commit and Push Structure
+        shell: bash
+        env:
+          ROOT_NAME: ${{ inputs.root_name }}
+          SUB_FOLDER: ${{ inputs.sub_folder }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add "$ROOT_NAME"
+
+          if git diff --cached --quiet; then
+            echo "No changes detected. Nothing to commit."
+          else
+            git commit -m "Bootstrap Snowflake DCM project: $SUB_FOLDER"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+          echo "Bootstrap workflow completed."
