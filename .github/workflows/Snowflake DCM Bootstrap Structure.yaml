@@ -5,10 +5,15 @@ on:
     inputs:
 
       target_branch:
-        description: "1) Target branch: Example dev, qa, uat, prod"
+        description: "1) Target branch"
         required: true
-        type: string
+        type: choice
         default: "dev"
+        options:
+          - dev
+          - qa
+          - uat
+          - prod
 
       root_name:
         description: "2) Root folder name: Example DCM_RAW_DB_CDGC"
