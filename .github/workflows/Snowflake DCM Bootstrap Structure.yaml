@@ -5,26 +5,32 @@ on:
   workflow_dispatch:
     inputs:
 
+      target_branch:
+        description: "1) Target branch: Example dev, qa, uat, prod"
+        required: true
+        type: string
+        default: "dev"
+
       root_name:
-        description: "1) Root folder name: Example DCM_RAW_DB_CDGC"
+        description: "2) Root folder name: Example DCM_RAW_DB_CDGC"
         required: true
         type: string
         default: "DCM_RAW_DB_CDGC"
 
       sub_folder:
-        description: "2) Sub folder name: Example DCM_RAW_DB_CDGC"
+        description: "3) Sub folder name: Example DCM_RAW_DB_CDGC"
         required: true
         type: string
         default: "DCM_RAW_DB_CDGC"
 
       database_name:
-        description: "3) Database name: Example DCM_RAW_DB"
+        description: "4) Database name: Example DCM_RAW_DB"
         required: true
         type: string
         default: "DCM_RAW_DB"
 
       schema_name:
-        description: "4) Schema name: Example CDGC"
+        description: "5) Schema name: Example CDGC"
         required: true
         type: string
         default: "CDGC"
@@ -40,20 +46,22 @@ jobs:
     steps:
 
       # ==========================================
-      # STEP 1: Checkout Repository
+      # STEP 1: Checkout Selected Branch
       # ==========================================
-      - name: Checkout Repository
+      - name: Checkout Target Branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ inputs.target_branch }}
+          fetch-depth: 0
           persist-credentials: true
 
       # ==========================================
-      # STEP 2: Validate Inputs
+      # STEP 2: Validate Input Parameters
       # ==========================================
       - name: Validate Input Parameters
         shell: bash
         env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
           ROOT_NAME: ${{ inputs.root_name }}
           SUB_FOLDER: ${{ inputs.sub_folder }}
           DATABASE_NAME: ${{ inputs.database_name }}
@@ -61,6 +69,13 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Validate branch format
+          git check-ref-format --branch "$TARGET_BRANCH" >/dev/null || {
+            echo "ERROR: Invalid target branch: $TARGET_BRANCH"
+            exit 1
+          }
+
+          # Validate folder and object names
           for name in \
             "$ROOT_NAME" \
             "$SUB_FOLDER" \
@@ -75,16 +90,17 @@ jobs:
           done
 
           echo "=========================================="
-          echo "Snowflake DCM Bootstrap Parameters"
+          echo " Snowflake DCM Bootstrap Parameters"
           echo "=========================================="
-          echo "1) Root folder name : $ROOT_NAME"
-          echo "2) Sub folder name  : $SUB_FOLDER"
-          echo "3) Database name    : $DATABASE_NAME"
-          echo "4) Schema name      : $SCHEMA_NAME"
+          echo "1) Target branch  : $TARGET_BRANCH"
+          echo "2) Root folder    : $ROOT_NAME"
+          echo "3) Sub folder     : $SUB_FOLDER"
+          echo "4) Database name  : $DATABASE_NAME"
+          echo "5) Schema name    : $SCHEMA_NAME"
           echo "=========================================="
 
       # ==========================================
-      # STEP 3: Create Directory Structure
+      # STEP 3: Create DCM Directory Structure
       # ==========================================
       - name: Create DCM Directory Structure
         shell: bash
@@ -106,17 +122,19 @@ jobs:
 
           echo "Creating DCM project directories..."
 
+          # Create directories
           mkdir -p "$DEFINITIONS_DIR"
           mkdir -p "$OUT_DIR"
           mkdir -p "$MACROS_DIR"
 
-          # Create manifest.yml
+          # Create manifest.yml if it does not exist
           touch "$PROJECT_DIR/manifest.yml"
 
           # ======================================
-          # Root README.md
+          # ROOT README.md
           # ======================================
-          cat > "$ROOT_DIR/README.md" <<EOF
+          if [[ ! -f "$ROOT_DIR/README.md" ]]; then
+            cat > "$ROOT_DIR/README.md" <<EOF
           # $ROOT_NAME
 
           Snowflake DCM Git Repository.
@@ -124,15 +142,17 @@ jobs:
           ## Project Information
 
           - Root Folder: $ROOT_NAME
-          - Sub Folder: $SUB_FOLDER
+          - Project Folder: $SUB_FOLDER
           - Database: $DATABASE_NAME
           - Schema: $SCHEMA_NAME
           EOF
+          fi
 
           # ======================================
-          # Project README.md
+          # PROJECT README.md
           # ======================================
-          cat > "$PROJECT_DIR/README.md" <<EOF
+          if [[ ! -f "$PROJECT_DIR/README.md" ]]; then
+            cat > "$PROJECT_DIR/README.md" <<EOF
           # $SUB_FOLDER
 
           Snowflake Data Cloud Management Project.
@@ -149,31 +169,36 @@ jobs:
           - out: Generated DCM output
           - macros: Reusable SQL macros
           EOF
+          fi
 
           # ======================================
-          # Out README.md
+          # OUT README.md
           # ======================================
-          cat > "$OUT_DIR/README.md" <<EOF
+          if [[ ! -f "$OUT_DIR/README.md" ]]; then
+            cat > "$OUT_DIR/README.md" <<EOF
           # DCM Output
 
           This directory is reserved for generated
           DCM plan results and deployment artifacts.
           EOF
+          fi
 
           # ======================================
-          # Macros README.md
+          # MACROS README.md
           # ======================================
-          cat > "$MACROS_DIR/README.md" <<EOF
+          if [[ ! -f "$MACROS_DIR/README.md" ]]; then
+            cat > "$MACROS_DIR/README.md" <<EOF
           # DCM Macros
 
           Store reusable SQL macros and environment
           transformations in this directory.
           EOF
+          fi
 
           echo "DCM directory structure created successfully."
 
       # ==========================================
-      # STEP 4: Display Directory Structure
+      # STEP 4: Display Generated Structure
       # ==========================================
       - name: Display Generated Structure
         shell: bash
@@ -181,17 +206,18 @@ jobs:
           ROOT_NAME: ${{ inputs.root_name }}
         run: |
           echo "=========================================="
-          echo "Generated DCM Project Structure"
+          echo " Generated DCM Project Structure"
           echo "=========================================="
 
           find "$GITHUB_WORKSPACE/$ROOT_NAME" -print | sort
 
       # ==========================================
-      # STEP 5: Commit and Push to GitHub
+      # STEP 5: Commit and Push to Target Branch
       # ==========================================
       - name: Commit and Push Structure
         shell: bash
         env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
           ROOT_NAME: ${{ inputs.root_name }}
           SUB_FOLDER: ${{ inputs.sub_folder }}
         run: |
@@ -201,16 +227,23 @@ jobs:
           git config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
 
+          # Stage generated project structure
           git add -- "$ROOT_NAME"
 
+          # Check for changes
           if git diff --cached --quiet; then
             echo "No changes detected. Nothing to commit."
           else
+
             git commit -m "Bootstrap Snowflake DCM project: $SUB_FOLDER"
 
-            git push origin "HEAD:${GITHUB_REF_NAME}"
+            # Push changes to selected branch
+            git push origin "HEAD:refs/heads/$TARGET_BRANCH"
+
+            echo "Changes successfully pushed to $TARGET_BRANCH."
           fi
 
           echo "=========================================="
-          echo "DCM Bootstrap Completed Successfully"
+          echo " DCM Bootstrap Completed Successfully"
+          echo " Target Branch: $TARGET_BRANCH"
           echo "=========================================="
