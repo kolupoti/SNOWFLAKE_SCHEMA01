@@ -1,4 +1,3 @@
-
 name: Snowflake DCM Bootstrap Structure
 
 on:
@@ -123,9 +122,27 @@ jobs:
           OUT_DIR="$PROJECT_DIR/out"
           MACROS_DIR="$PROJECT_DIR/macros"
 
+          # --------------------------------------
+          # Helper: write README.md only if missing
+          # Usage: create_readme <dir> <content>
+          # --------------------------------------
+          create_readme() {
+            local dir="$1"
+            local content="$2"
+            mkdir -p "$dir"
+            if [[ ! -f "$dir/README.md" ]]; then
+              printf '%s\n' "$content" > "$dir/README.md"
+              echo "Created: ${dir#"$GITHUB_WORKSPACE/"}/README.md"
+            else
+              echo "Exists : ${dir#"$GITHUB_WORKSPACE/"}/README.md"
+            fi
+          }
+
           echo "Creating DCM project directories..."
 
           # Create all required directories
+          mkdir -p "$ROOT_DIR"
+          mkdir -p "$PROJECT_DIR"
           mkdir -p "$SOURCES_DIR"
           mkdir -p "$DEFINITIONS_DIR"
           mkdir -p "$DATABASE_DIR"
@@ -141,11 +158,12 @@ jobs:
           fi
 
           # ======================================
-          # Root README.md
+          # README.md in every folder
+          # (Git does not track empty folders, so a
+          #  README.md keeps each folder in the repo)
           # ======================================
-          if [[ ! -f "$ROOT_DIR/README.md" ]]; then
-            cat > "$ROOT_DIR/README.md" <<EOF
-          # $ROOT_NAME
+
+          create_readme "$ROOT_DIR" "# $ROOT_NAME
 
           Snowflake DCM Git Repository.
 
@@ -154,16 +172,9 @@ jobs:
           - Root Folder: $ROOT_NAME
           - Project Folder: $SUB_FOLDER
           - Database: $DATABASE_NAME
-          - Schema: $SCHEMA_NAME
-          EOF
-          fi
+          - Schema: $SCHEMA_NAME"
 
-          # ======================================
-          # Project README.md
-          # ======================================
-          if [[ ! -f "$PROJECT_DIR/README.md" ]]; then
-            cat > "$PROJECT_DIR/README.md" <<EOF
-          # $SUB_FOLDER
+          create_readme "$PROJECT_DIR" "# $SUB_FOLDER
 
           Snowflake Data Cloud Management Project.
 
@@ -177,77 +188,46 @@ jobs:
           - manifest.yml: DCM project manifest
           - sources/definitions: Snowflake object definitions
           - out: Generated DCM output
-          - macros: Reusable SQL macros
-          EOF
-          fi
+          - macros: Reusable SQL macros"
 
-          # ======================================
-          # Sources README.md
-          # ======================================
-          if [[ ! -f "$SOURCES_DIR/README.md" ]]; then
-            cat > "$SOURCES_DIR/README.md" <<EOF
-          # Sources
+          create_readme "$SOURCES_DIR" "# Sources
 
-          This directory contains Snowflake source definitions.
-          EOF
-          fi
+          This directory contains Snowflake source definitions."
 
-          # ======================================
-          # Definitions README.md
-          # ======================================
-          if [[ ! -f "$DEFINITIONS_DIR/README.md" ]]; then
-            cat > "$DEFINITIONS_DIR/README.md" <<EOF
-          # Definitions
+          create_readme "$DEFINITIONS_DIR" "# Definitions
 
-          Database object definitions are organized by database and schema.
-          EOF
-          fi
+          Database object definitions are organized by database and schema."
 
-          # ======================================
-          # Database README.md
-          # ======================================
-          if [[ ! -f "$DATABASE_DIR/README.md" ]]; then
-            cat > "$DATABASE_DIR/README.md" <<EOF
-          # $DATABASE_NAME
+          create_readme "$DATABASE_DIR" "# $DATABASE_NAME
 
-          Snowflake database definitions.
-          EOF
-          fi
+          Snowflake database definitions."
 
-          # ======================================
-          # Schema README.md
-          # ======================================
-          if [[ ! -f "$SCHEMA_DIR/README.md" ]]; then
-            cat > "$SCHEMA_DIR/README.md" <<EOF
-          # $SCHEMA_NAME
+          create_readme "$SCHEMA_DIR" "# $SCHEMA_NAME
 
-          Snowflake schema object definitions for $DATABASE_NAME.
-          EOF
-          fi
+          Snowflake schema object definitions for $DATABASE_NAME."
 
-          # ======================================
-          # Out README.md
-          # ======================================
-          if [[ ! -f "$OUT_DIR/README.md" ]]; then
-            cat > "$OUT_DIR/README.md" <<EOF
-          # DCM Output
+          create_readme "$OUT_DIR" "# DCM Output
 
           This directory is reserved for generated
           DCM plan results and deployment artifacts.
-          EOF
-          fi
+          README.md is kept here so Git retains this folder."
 
-          # ======================================
-          # Macros README.md
-          # ======================================
-          if [[ ! -f "$MACROS_DIR/README.md" ]]; then
-            cat > "$MACROS_DIR/README.md" <<EOF
-          # DCM Macros
+          create_readme "$MACROS_DIR" "# DCM Macros
 
           Store reusable SQL macros and environment
-          transformations in this directory.
-          EOF
-          fi
+          transformations in this directory."
+
+          # ======================================
+          # Safety net: any other folder under the
+          # root without a README.md gets one, so
+          # Git retains every folder
+          # ======================================
+          while IFS= read -r -d '' dir; do
+            folder_name="$(basename "$dir")"
+            create_readme "$dir" "# $folder_name
+
+          README.md added to retain this folder in Git."
+          done < <(find "$ROOT_DIR" -type d -not -path '*/.git*' -print0)
 
           echo "DCM directory structure created successfully."
 
@@ -264,7 +244,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          PROJECT_DIR="$GITHUB_WORKSPACE/$ROOT_NAME/$SUB_FOLDER"
+          ROOT_DIR="$GITHUB_WORKSPACE/$ROOT_NAME"
+          PROJECT_DIR="$ROOT_DIR/$SUB_FOLDER"
 
           REQUIRED_PATHS=(
             "$PROJECT_DIR/manifest.yml"
@@ -275,7 +256,7 @@ jobs:
             "$PROJECT_DIR/sources/definitions/$DATABASE_NAME/$SCHEMA_NAME/README.md"
             "$PROJECT_DIR/out/README.md"
             "$PROJECT_DIR/macros/README.md"
-            "$GITHUB_WORKSPACE/$ROOT_NAME/README.md"
+            "$ROOT_DIR/README.md"
           )
 
           for path in "${REQUIRED_PATHS[@]}"; do
@@ -286,6 +267,19 @@ jobs:
 
             echo "Verified: ${path#"$GITHUB_WORKSPACE/"}"
           done
+
+          # Every folder under the root must contain README.md
+          missing=0
+          while IFS= read -r -d '' dir; do
+            if [[ ! -f "$dir/README.md" ]]; then
+              echo "ERROR: Folder has no README.md: ${dir#"$GITHUB_WORKSPACE/"}"
+              missing=1
+            fi
+          done < <(find "$ROOT_DIR" -type d -not -path '*/.git*' -print0)
+
+          if [[ "$missing" -ne 0 ]]; then
+            exit 1
+          fi
 
           echo "All required directories and files verified."
 
@@ -321,6 +315,11 @@ jobs:
 
           # Stage generated DCM structure
           git add -- "$ROOT_NAME"
+
+          # Force-add README.md files so folders are retained
+          # even if a .gitignore excludes them (e.g. out/)
+          find "$ROOT_NAME" -type f -name README.md -print0 \
+            | xargs -0 git add -f --
 
           # Check for changes
           if git diff --cached --quiet; then
