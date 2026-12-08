@@ -22,7 +22,7 @@ targets:
     templating_config: UAT
 
   PROD:
-    account_identifier: JLWGRJE-OR02911
+    account_identifier: MYORG-MYACCOUNT
     project_name: PROD_RAW_DB.PROJECTS.PROD_DCM_CDGC_PROJECT
     project_owner: ACCOUNTADMIN
     templating_config: PROD
@@ -50,4 +50,5 @@ templating:
     PROD:
       env_prefix: "PROD_"
       database_name: PROD_RAW_DB
-      schema_name: ALIP
+      schema_name: CDGC
+      wh_size: SMALL
