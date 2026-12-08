@@ -5,3 +5,7 @@ DCM MigrationProcedures/
 out/
 02_ENV_PREP/
 02_DCM_MigrationProceduress/
+
+# Snowflake DCM generated output: DCM_RAW_DB_CDGC/DCM_RAW_DB_CDGC
+DCM_RAW_DB_CDGC/DCM_RAW_DB_CDGC/out/*
+!DCM_RAW_DB_CDGC/DCM_RAW_DB_CDGC/out/README.md
