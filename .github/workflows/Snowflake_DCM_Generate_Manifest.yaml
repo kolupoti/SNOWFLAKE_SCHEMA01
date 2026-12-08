@@ -1,0 +1,443 @@
+name: Snowflake DCM Generate Manifest
+
+# ------------------------------------------------------------------
+# Each environment input is ONE line with 8 pipe-separated fields:
+#
+#   account_identifier | project_name | project_owner | templating_config | env_prefix | database_name | schema_name | wh_size
+#
+#   - templating_config : which templating configuration the target uses (DEV, QA, UAT or PROD)
+#   - env_prefix, wh_size : may be left empty (the key is then omitted)
+#   - leave the whole input blank to leave that environment out of the manifest
+#
+# (GitHub limits workflow_dispatch inputs, so each environment's
+#  target + templating values are grouped into a single input.)
+# ------------------------------------------------------------------
+
+on:
+  workflow_dispatch:
+    inputs:
+
+      target_branch:
+        description: "1) Target branch"
+        required: true
+        type: choice
+        default: "dev"
+        options:
+          - dev
+          - qa
+          - uat
+          - prod
+
+      manifest_path:
+        description: "2) Path for manifest.yml (folder or file, relative to repo root): Example DCM_RAW_DB_CDGC/DCM_RAW_DB_CDGC"
+        required: true
+        type: string
+        default: "DCM_RAW_DB_CDGC/DCM_RAW_DB_CDGC"
+
+      default_target:
+        description: "3) Default target"
+        required: true
+        type: choice
+        default: "DEV"
+        options:
+          - DEV
+          - QA
+          - UAT
+          - PROD
+
+      dev_config:
+        description: "4) DEV: account | project_name | owner | templating_config | env_prefix | database | schema | wh_size (blank = skip)"
+        required: false
+        type: string
+        default: "JLWGRJE-OR02911 | DEV_RAW_DB.PROJECTS.DEV_DCM_CDGC_PROJECT | ACCOUNTADMIN | DEV | DEV_ | DEV_RAW_DB | CDGC | X-SMALL"
+
+      qa_config:
+        description: "5) QA: account | project_name | owner | templating_config | env_prefix | database | schema | wh_size (blank = skip)"
+        required: false
+        type: string
+        default: "JLWGRJE-OR02911 | QA_RAW_DB.PROJECTS.QA_DCM_CDGC_PROJECT | ACCOUNTADMIN | QA | QA_ | QA_RAW_DB | CDGC | SMALL"
+
+      uat_config:
+        description: "6) UAT: account | project_name | owner | templating_config | env_prefix | database | schema | wh_size (blank = skip)"
+        required: false
+        type: string
+        default: "JLWGRJE-OR02911 | UAT_RAW_DB.PROJECTS.UAT_DCM_CDGC_PROJECT | ACCOUNTADMIN | UAT | UAT_ | UAT_RAW_DB | CDGC | SMALL"
+
+      prod_config:
+        description: "7) PROD: account | project_name | owner | templating_config | env_prefix | database | schema | wh_size (blank = skip)"
+        required: false
+        type: string
+        default: "MYORG-MYACCOUNT | PROD_RAW_DB.PROJECTS.PROD_DCM_CDGC_PROJECT | ACCOUNTADMIN | PROD | PROD_ | PROD_RAW_DB | ALIP | "
+
+permissions:
+  contents: write
+
+jobs:
+  generate_manifest:
+    name: Generate Snowflake DCM manifest.yml
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # ==========================================
+      # STEP 1: Checkout Target Branch
+      # ==========================================
+      - name: Checkout Target Branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_branch }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      # ==========================================
+      # STEP 2: Validate Path Inputs
+      # ==========================================
+      - name: Validate Path Inputs
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          MANIFEST_PATH_INPUT: ${{ inputs.manifest_path }}
+          DEFAULT_TARGET: ${{ inputs.default_target }}
+        run: |
+          set -euo pipefail
+
+          git check-ref-format --branch "$TARGET_BRANCH" >/dev/null || {
+            echo "ERROR: Invalid target branch: $TARGET_BRANCH"
+            exit 1
+          }
+
+          # --------------------------------------
+          # Normalize the path:
+          #  - trim spaces, '\' -> '/', strip leading './' and trailing '/'
+          #  - folder path  -> <folder>/manifest.yml
+          #  - file path    -> used as given (must end .yml or .yaml)
+          # --------------------------------------
+          p="$MANIFEST_PATH_INPUT"
+          p="${p#"${p%%[![:space:]]*}"}"
+          p="${p%"${p##*[![:space:]]}"}"
+          p="${p//\\//}"
+          while [[ "$p" == ./* ]]; do p="${p#./}"; done
+          while [[ "$p" == */ ]]; do p="${p%/}"; done
+
+          if [[ -z "$p" ]]; then
+            echo "ERROR: manifest_path is empty."
+            exit 1
+          fi
+          if [[ "$p" == /* ]]; then
+            echo "ERROR: manifest_path must be relative to the repo root (no leading '/'): $p"
+            exit 1
+          fi
+          if [[ ! "$p" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+            echo "ERROR: Invalid manifest_path: $p"
+            echo "Allowed characters: letters, numbers, underscore, hyphen, dot and '/'."
+            exit 1
+          fi
+          if [[ "/$p/" == *"/../"* || "/$p/" == *"/./"* || "$p" == *"//"* ]]; then
+            echo "ERROR: manifest_path must not contain '..', '.' or empty segments: $p"
+            exit 1
+          fi
+          if [[ "/$p/" == *"/.git/"* || "/$p/" == *"/.github/"* ]]; then
+            echo "ERROR: manifest_path must not point inside .git or .github: $p"
+            exit 1
+          fi
+
+          if [[ "$p" == *.yml || "$p" == *.yaml ]]; then
+            MANIFEST_REL="$p"
+          else
+            MANIFEST_REL="$p/manifest.yml"
+          fi
+
+          # Make the resolved path available to later steps
+          echo "MANIFEST_REL=$MANIFEST_REL" >> "$GITHUB_ENV"
+
+          if [[ -f "$GITHUB_WORKSPACE/$MANIFEST_REL" ]]; then
+            MODE="UPDATE (file already exists)"
+          else
+            MODE="CREATE (new file)"
+          fi
+
+          echo "=========================================="
+          echo " Snowflake DCM Manifest Parameters"
+          echo "=========================================="
+          echo "1) Target branch  : $TARGET_BRANCH"
+          echo "2) Manifest path  : $MANIFEST_REL"
+          echo "   Action         : $MODE"
+          echo "3) Default target : $DEFAULT_TARGET"
+          echo "=========================================="
+
+      # ==========================================
+      # STEP 3: Parse, Validate and Generate manifest.yml
+      # ==========================================
+      - name: Generate manifest.yml
+        shell: bash
+        env:
+          DEFAULT_TARGET: ${{ inputs.default_target }}
+          DEV_CONFIG: ${{ inputs.dev_config }}
+          QA_CONFIG: ${{ inputs.qa_config }}
+          UAT_CONFIG: ${{ inputs.uat_config }}
+          PROD_CONFIG: ${{ inputs.prod_config }}
+        run: |
+          set -euo pipefail
+
+          # MANIFEST_REL is set by the "Validate Path Inputs" step
+          MANIFEST="$GITHUB_WORKSPACE/$MANIFEST_REL"
+          MANIFEST_DIR="$(dirname "$MANIFEST")"
+
+          ALL_ENVS=(DEV QA UAT PROD)
+          WH_SIZES="X-SMALL SMALL MEDIUM LARGE X-LARGE 2X-LARGE 3X-LARGE 4X-LARGE 5X-LARGE 6X-LARGE"
+          IDENT_RE='^[A-Za-z_][A-Za-z0-9_$]*$'
+
+          declare -A ACC PRJ OWN TCFG PFX DB SCH WH
+          ENVS=()
+          ERRORS=0
+
+          trim() {
+            local v="$1"
+            v="${v#"${v%%[![:space:]]*}"}"
+            v="${v%"${v##*[![:space:]]}"}"
+            printf '%s' "$v"
+          }
+
+          fail() {
+            echo "ERROR: $1"
+            ERRORS=1
+          }
+
+          # --------------------------------------
+          # Parse one environment input
+          # --------------------------------------
+          parse_env() {
+            local env="$1"
+            local raw
+            raw="$(trim "$2")"
+
+            if [[ -z "$raw" ]]; then
+              echo "Skipping $env (input left blank)"
+              return
+            fi
+
+            local pipes="${raw//[^|]/}"
+            if [[ "${#pipes}" -ne 7 ]]; then
+              fail "$env: expected 8 fields separated by '|', got $(( ${#pipes} + 1 ))"
+              return
+            fi
+
+            local a p o t x d s w
+            IFS='|' read -r a p o t x d s w <<< "$raw"
+
+            a="$(trim "$a")"; p="$(trim "$p")"; o="$(trim "$o")"
+            t="$(trim "$t")"; x="$(trim "$x")"; d="$(trim "$d")"
+            s="$(trim "$s")"; w="$(trim "$w")"
+            t="${t^^}"; w="${w^^}"
+
+            [[ "$a" =~ ^[A-Za-z0-9_.-]+$ ]] \
+              || fail "$env: invalid account_identifier '$a'"
+            [[ "$p" =~ ^[A-Za-z_][A-Za-z0-9_$]*\.[A-Za-z_][A-Za-z0-9_$]*\.[A-Za-z_][A-Za-z0-9_$]*$ ]] \
+              || fail "$env: project_name must be DATABASE.SCHEMA.PROJECT, got '$p'"
+            [[ "$o" =~ $IDENT_RE ]] \
+              || fail "$env: invalid project_owner (role) '$o'"
+            [[ " ${ALL_ENVS[*]} " == *" $t "* ]] \
+              || fail "$env: templating_config must be DEV, QA, UAT or PROD, got '$t'"
+            [[ -z "$x" || "$x" =~ ^[A-Za-z0-9_]+$ ]] \
+              || fail "$env: invalid env_prefix '$x'"
+            [[ "$d" =~ $IDENT_RE ]] \
+              || fail "$env: invalid database_name '$d'"
+            [[ "$s" =~ $IDENT_RE ]] \
+              || fail "$env: invalid schema_name '$s'"
+            [[ -z "$w" || " $WH_SIZES " == *" $w "* ]] \
+              || fail "$env: wh_size must be one of: $WH_SIZES (got '$w')"
+
+            ACC[$env]="$a"; PRJ[$env]="$p"; OWN[$env]="$o"; TCFG[$env]="$t"
+            PFX[$env]="$x"; DB[$env]="$d"; SCH[$env]="$s"; WH[$env]="$w"
+            ENVS+=("$env")
+          }
+
+          parse_env DEV  "$DEV_CONFIG"
+          parse_env QA   "$QA_CONFIG"
+          parse_env UAT  "$UAT_CONFIG"
+          parse_env PROD "$PROD_CONFIG"
+
+          # --------------------------------------
+          # Cross-checks
+          # --------------------------------------
+          if [[ "${#ENVS[@]}" -eq 0 ]]; then
+            fail "At least one environment must be provided."
+          fi
+
+          if [[ " ${ENVS[*]} " != *" $DEFAULT_TARGET "* ]]; then
+            fail "default_target '$DEFAULT_TARGET' is not one of the provided environments: ${ENVS[*]:-none}"
+          fi
+
+          for env in "${ENVS[@]}"; do
+            cfg="${TCFG[$env]:-}"
+            if [[ -n "$cfg" && " ${ENVS[*]} " != *" $cfg "* ]]; then
+              fail "$env: templating_config '$cfg' has no configuration (that environment was left blank)"
+            fi
+          done
+
+          if [[ "$ERRORS" -ne 0 ]]; then
+            echo "manifest.yml was NOT generated. Fix the inputs above and re-run."
+            exit 1
+          fi
+
+          # --------------------------------------
+          # Create or update manifest.yml
+          #  - file missing : folders are created and
+          #                   a new manifest is written
+          #  - file exists  : it is updated in place
+          #                   with the values provided,
+          #                   and the changes are shown
+          # --------------------------------------
+          BACKUP="$RUNNER_TEMP/manifest.before.yml"
+          if [[ -f "$MANIFEST" ]]; then
+            ACTION="Updated"
+            cp "$MANIFEST" "$BACKUP"
+            echo "Existing manifest found. Updating: $MANIFEST_REL"
+          else
+            ACTION="Created"
+            : > "$BACKUP"
+            mkdir -p "$MANIFEST_DIR"
+            echo "No manifest found. Creating: $MANIFEST_REL"
+          fi
+
+          {
+            echo "manifest_version: 2"
+            echo "type: DCM_PROJECT"
+            echo "default_target: $DEFAULT_TARGET"
+            echo ""
+            echo "targets:"
+            for env in "${ENVS[@]}"; do
+              echo "  $env:"
+              echo "    account_identifier: ${ACC[$env]}"
+              echo "    project_name: ${PRJ[$env]}"
+              echo "    project_owner: ${OWN[$env]}"
+              echo "    templating_config: ${TCFG[$env]}"
+              echo ""
+            done
+            echo "templating:"
+            echo "  configurations:"
+            for env in "${ENVS[@]}"; do
+              echo "    $env:"
+              if [[ -n "${PFX[$env]}" ]]; then
+                echo "      env_prefix: \"${PFX[$env]}\""
+              fi
+              echo "      database_name: ${DB[$env]}"
+              echo "      schema_name: ${SCH[$env]}"
+              if [[ -n "${WH[$env]}" ]]; then
+                echo "      wh_size: ${WH[$env]}"
+              fi
+              echo ""
+            done
+          } > "$MANIFEST"
+
+          # Remove the trailing blank line
+          sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$MANIFEST"
+
+          echo "$ACTION: $MANIFEST_REL"
+          echo "Environments: ${ENVS[*]}"
+
+          if [[ "$ACTION" == "Updated" ]]; then
+            echo "=========================================="
+            echo " Changes to $MANIFEST_REL"
+            echo "=========================================="
+            if diff -u --label "before" --label "after" "$BACKUP" "$MANIFEST"; then
+              echo "(no changes - values are the same as the existing file)"
+            fi
+          fi
+
+      # ==========================================
+      # STEP 4: Verify manifest.yml
+      # ==========================================
+      - name: Verify manifest.yml
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          MANIFEST="$GITHUB_WORKSPACE/$MANIFEST_REL"
+
+          python3 -c "import yaml" 2>/dev/null || pip install --quiet pyyaml
+
+          python3 - "$MANIFEST" <<'PY'
+          import sys, yaml
+
+          path = sys.argv[1]
+          with open(path) as f:
+              m = yaml.safe_load(f)
+
+          errors = []
+          targets = m.get("targets") or {}
+          configs = (m.get("templating") or {}).get("configurations") or {}
+
+          if m.get("manifest_version") != 2:
+              errors.append("manifest_version must be 2")
+          if m.get("type") != "DCM_PROJECT":
+              errors.append("type must be DCM_PROJECT")
+          if m.get("default_target") not in targets:
+              errors.append(f"default_target {m.get('default_target')!r} is not a defined target")
+
+          for name, t in targets.items():
+              for key in ("account_identifier", "project_name", "project_owner", "templating_config"):
+                  if not t.get(key):
+                      errors.append(f"targets.{name}.{key} is missing")
+              if t.get("templating_config") not in configs:
+                  errors.append(f"targets.{name}.templating_config {t.get('templating_config')!r} has no configuration")
+
+          for name, c in configs.items():
+              for key in ("database_name", "schema_name"):
+                  if not c.get(key):
+                      errors.append(f"templating.configurations.{name}.{key} is missing")
+
+          if errors:
+              print("ERROR: manifest.yml failed verification:")
+              for e in errors:
+                  print("  - " + e)
+              sys.exit(1)
+
+          print(f"Verified manifest.yml: {len(targets)} target(s), {len(configs)} templating configuration(s)")
+          PY
+
+      # ==========================================
+      # STEP 5: Display Generated manifest.yml
+      # ==========================================
+      - name: Display manifest.yml
+        shell: bash
+        run: |
+          echo "=========================================="
+          echo " $MANIFEST_REL"
+          echo "=========================================="
+          cat "$GITHUB_WORKSPACE/$MANIFEST_REL"
+
+      # ==========================================
+      # STEP 6: Commit and Push to Target Branch
+      # ==========================================
+      - name: Commit and Push manifest.yml
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -- "$MANIFEST_REL"
+
+          if git diff --cached --quiet; then
+            echo "No changes detected. manifest.yml is already up to date."
+          else
+            if git cat-file -e "HEAD:$MANIFEST_REL" 2>/dev/null; then
+              git commit -m "Update DCM manifest: $MANIFEST_REL"
+            else
+              git commit -m "Create DCM manifest: $MANIFEST_REL"
+            fi
+
+            git push origin "HEAD:refs/heads/$TARGET_BRANCH"
+
+            echo "Successfully pushed to branch: $TARGET_BRANCH"
+          fi
+
+          echo "=========================================="
+          echo " DCM Manifest Generation Completed"
+          echo " Target Branch: $TARGET_BRANCH"
+          echo "=========================================="
