@@ -83,7 +83,8 @@ jobs:
       # STEP 1: Checkout Target Branch
       # ==========================================
       - name: Checkout Target Branch
-        uses: actions/checkout@v4
+        # v6 runs natively on Node.js 24 (v4 targets the deprecated Node.js 20)
+        uses: actions/checkout@v6
         with:
           ref: ${{ inputs.target_branch }}
           fetch-depth: 0
