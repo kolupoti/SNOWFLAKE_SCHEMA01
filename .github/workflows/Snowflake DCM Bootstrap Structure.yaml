@@ -143,6 +143,23 @@ jobs:
             fi
           }
 
+          # ======================================
+          # Re-executable: if the project folder
+          # already exists, delete it and re-create
+          # it from scratch. Only the project folder
+          # (<root>/<sub_folder>) is removed, so other
+          # projects under the same root are untouched.
+          # ======================================
+          if [[ -d "$PROJECT_DIR" ]]; then
+            echo "Project folder exists: $ROOT_NAME/$SUB_FOLDER"
+            echo "Deleting existing folder before re-creating..."
+            find "$PROJECT_DIR" -type f | sed "s|^$GITHUB_WORKSPACE/|  removing: |" | sort
+            rm -rf -- "$PROJECT_DIR"
+            echo "Deleted: $ROOT_NAME/$SUB_FOLDER"
+          else
+            echo "Project folder not found. Creating new: $ROOT_NAME/$SUB_FOLDER"
+          fi
+
           echo "Creating DCM project directories..."
 
           # Create all required directories
@@ -163,49 +180,44 @@ jobs:
           fi
 
           # ======================================
-          # README.md in every folder
-          # (Git does not track empty folders, so a
-          #  README.md keeps each folder in the repo)
+          # Create / update repo-root .gitignore
+          # Ignores generated DCM output in out/,
+          # but keeps out/README.md so the folder
+          # is retained in Git.
+          # Lines are added only if not present.
           # ======================================
+          GITIGNORE_FILE="$GITHUB_WORKSPACE/.gitignore"
+          OUT_IGNORE="$ROOT_NAME/$SUB_FOLDER/out/*"
+          OUT_KEEP="!$ROOT_NAME/$SUB_FOLDER/out/README.md"
 
-          create_readme "$ROOT_DIR" "# $ROOT_NAME
+          touch "$GITIGNORE_FILE"
 
-          Snowflake DCM Git Repository.
+          if ! grep -qxF "$OUT_IGNORE" "$GITIGNORE_FILE"; then
+            # Make sure the file ends with a newline before appending
+            if [[ -s "$GITIGNORE_FILE" && -n "$(tail -c1 "$GITIGNORE_FILE")" ]]; then
+              echo "" >> "$GITIGNORE_FILE"
+            fi
+            {
+              if [[ -s "$GITIGNORE_FILE" ]]; then echo ""; fi
+              echo "# Snowflake DCM generated output: $ROOT_NAME/$SUB_FOLDER"
+              echo "$OUT_IGNORE"
+              echo "$OUT_KEEP"
+            } >> "$GITIGNORE_FILE"
+            echo "Updated .gitignore with: $OUT_IGNORE"
+          else
+            echo ".gitignore already contains: $OUT_IGNORE"
+          fi
 
-          ## Project Information
+          if ! grep -qxF "$OUT_KEEP" "$GITIGNORE_FILE"; then
+            echo "$OUT_KEEP" >> "$GITIGNORE_FILE"
+          fi
 
-          - Root Folder: $ROOT_NAME
-          - Project Folder: $SUB_FOLDER
-          - Database: $DATABASE_NAME
-          - Schema: $SCHEMA_NAME"
-
-          create_readme "$PROJECT_DIR" "# $SUB_FOLDER
-
-          Snowflake Data Cloud Management Project.
-
-          ## Configuration
-
-          - Database: $DATABASE_NAME
-          - Schema: $SCHEMA_NAME
-
-          ## Directories
-
-          - manifest.yml: DCM project manifest
-          - sources/definitions: Snowflake object definitions
-          - out: Generated DCM output
-          - macros: Reusable SQL macros"
-
-          create_readme "$SOURCES_DIR" "# Sources
-
-          This directory contains Snowflake source definitions."
-
-          create_readme "$DEFINITIONS_DIR" "# Definitions
-
-          Database object definitions are organized by database and schema."
-
-          create_readme "$DATABASE_DIR" "# $DATABASE_NAME
-
-          Snowflake database definitions."
+          # ======================================
+          # README.md in leaf folders only
+          # (Git does not track empty folders. A file
+          #  in a leaf folder keeps that folder AND all
+          #  of its parent folders in the repo.)
+          # ======================================
 
           create_readme "$SCHEMA_DIR" "# $SCHEMA_NAME
 
@@ -223,16 +235,18 @@ jobs:
           transformations in this directory."
 
           # ======================================
-          # Safety net: any other folder under the
-          # root without a README.md gets one, so
-          # Git retains every folder
+          # Safety net: any other leaf folder (no
+          # subfolders) in the project without a
+          # README.md gets one, so Git retains it
           # ======================================
           while IFS= read -r -d '' dir; do
-            folder_name="$(basename "$dir")"
-            create_readme "$dir" "# $folder_name
+            if [[ -z "$(find "$dir" -mindepth 1 -maxdepth 1 -type d -print -quit)" ]]; then
+              folder_name="$(basename "$dir")"
+              create_readme "$dir" "# $folder_name
 
           README.md added to retain this folder in Git."
-          done < <(find "$ROOT_DIR" -type d -not -path '*/.git*' -print0)
+            fi
+          done < <(find "$PROJECT_DIR" -type d -not -path '*/.git*' -print0)
 
           echo "DCM directory structure created successfully."
 
@@ -254,14 +268,9 @@ jobs:
 
           REQUIRED_PATHS=(
             "$PROJECT_DIR/manifest.yml"
-            "$PROJECT_DIR/README.md"
-            "$PROJECT_DIR/sources/README.md"
-            "$PROJECT_DIR/sources/definitions/README.md"
-            "$PROJECT_DIR/sources/definitions/$DATABASE_NAME/README.md"
             "$PROJECT_DIR/sources/definitions/$DATABASE_NAME/$SCHEMA_NAME/README.md"
             "$PROJECT_DIR/out/README.md"
             "$PROJECT_DIR/macros/README.md"
-            "$ROOT_DIR/README.md"
           )
 
           for path in "${REQUIRED_PATHS[@]}"; do
@@ -273,18 +282,33 @@ jobs:
             echo "Verified: ${path#"$GITHUB_WORKSPACE/"}"
           done
 
-          # Every folder under the root must contain README.md
+          # Every leaf folder in the project must contain README.md;
+          # parent folders are retained through their children
           missing=0
           while IFS= read -r -d '' dir; do
-            if [[ ! -f "$dir/README.md" ]]; then
-              echo "ERROR: Folder has no README.md: ${dir#"$GITHUB_WORKSPACE/"}"
+            if [[ -z "$(find "$dir" -mindepth 1 -maxdepth 1 -type d -print -quit)" ]] \
+               && [[ ! -f "$dir/README.md" ]]; then
+              echo "ERROR: Leaf folder has no README.md: ${dir#"$GITHUB_WORKSPACE/"}"
               missing=1
             fi
-          done < <(find "$ROOT_DIR" -type d -not -path '*/.git*' -print0)
+          done < <(find "$PROJECT_DIR" -type d -not -path '*/.git*' -print0)
 
           if [[ "$missing" -ne 0 ]]; then
             exit 1
           fi
+
+          # .gitignore must ignore out/ but keep out/README.md
+          GITIGNORE_FILE="$GITHUB_WORKSPACE/.gitignore"
+          for line in \
+            "$ROOT_NAME/$SUB_FOLDER/out/*" \
+            "!$ROOT_NAME/$SUB_FOLDER/out/README.md"
+          do
+            if ! grep -qxF "$line" "$GITIGNORE_FILE"; then
+              echo "ERROR: .gitignore is missing: $line"
+              exit 1
+            fi
+            echo "Verified .gitignore entry: $line"
+          done
 
           echo "All required directories and files verified."
 
@@ -318,8 +342,9 @@ jobs:
           git config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Stage generated DCM structure
-          git add -- "$ROOT_NAME"
+          # Stage generated DCM structure and .gitignore
+          # (-A also stages files removed by the re-create)
+          git add -A -- "$ROOT_NAME" .gitignore
 
           # Force-add README.md files so folders are retained
           # even if a .gitignore excludes them (e.g. out/)
