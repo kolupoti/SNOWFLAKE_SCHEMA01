@@ -1,13 +1,44 @@
+# =====================================================================
+# Workflow : Snowflake DCM Bootstrap Structure
+# Purpose  : Creates (or re-creates) the standard Snowflake DCM project
+#            folder layout in the repository and pushes it to the
+#            selected branch.
+#
+# Resulting layout:
+#   <root_name>/
+#   └── <sub_folder>/
+#       ├── manifest.yml                         (empty placeholder)
+#       ├── sources/
+#       │   └── definitions/
+#       │       └── <database_name>/
+#       │           └── <schema_name>/
+#       │               └── README.md
+#       ├── out/
+#       │   └── README.md                        (rest of out/ is git-ignored)
+#       └── macros/
+#           └── README.md
+#
+# Trigger  : Manual only (Actions tab -> Run workflow).
+# Re-run   : Safe to run again. The existing <root_name>/<sub_folder>
+#            folder is deleted and rebuilt from scratch.
+#            WARNING: anything already inside that project folder
+#            (SQL definitions, manifest content, macros) is removed
+#            and the deletion is committed. Other projects under the
+#            same <root_name> are not touched.
+# =====================================================================
+
 name: Snowflake DCM Bootstrap Structure
 
 on:
+  # Manual trigger with input parameters shown in the GitHub UI
   workflow_dispatch:
     inputs:
 
+      # Branch that is checked out and that receives the new structure
       target_branch:
         description: "1) Target branch"
         required: true
-        type: choice
+        type: choice            # Rendered as a drop-down pick list
         default: "dev"
         options:
           - dev
@@ -15,55 +46,66 @@ on:
           - uat
           - prod
 
+      # Top-level folder in the repo that groups DCM projects
       root_name:
         description: "2) Root folder name: Example DCM_RAW_DB_CDGC"
         required: true
         type: string
         default: "DCM_RAW_DB_CDGC"
 
+      # Project folder under the root (holds manifest.yml, sources, out, macros)
       sub_folder:
         description: "3) Sub folder name: Example DCM_RAW_DB_CDGC"
         required: true
         type: string
         default: "DCM_RAW_DB_CDGC"
 
+      # Database folder name created under sources/definitions
       database_name:
         description: "4) Database name: Example DCM_RAW_DB"
         required: true
         type: string
         default: "DCM_RAW_DB"
 
+      # Schema folder name created under the database folder
       schema_name:
         description: "5) Schema name: Example CDGC"
         required: true
         type: string
         default: "CDGC"
 
+# The job must be able to commit and push to the repository
 permissions:
   contents: write
 
 jobs:
   bootstrap:
     name: Create Snowflake DCM Project Structure
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest      # GitHub-hosted Linux runner
 
     steps:
 
       # ==========================================
       # STEP 1: Checkout Target Branch
+      # Pulls the selected branch so the new
+      # folders are created on top of it.
       # ==========================================
       - name: Checkout Target Branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.target_branch }}
-          fetch-depth: 0
-          persist-credentials: true
+          ref: ${{ inputs.target_branch }}   # Branch chosen in the pick list
+          fetch-depth: 0                     # Full history (needed for a clean push)
+          persist-credentials: true          # Keep the token so STEP 6 can push
 
       # ==========================================
       # STEP 2: Validate Input Parameters
+      # Stops the run early if any input is
+      # unsafe to use as a folder name.
       # ==========================================
       - name: Validate Input Parameters
         shell: bash
+        # Inputs are passed as environment variables (not inlined
+        # into the script) to avoid shell-injection issues.
         env:
           TARGET_BRANCH: ${{ inputs.target_branch }}
           ROOT_NAME: ${{ inputs.root_name }}
@@ -71,15 +113,21 @@ jobs:
           DATABASE_NAME: ${{ inputs.database_name }}
           SCHEMA_NAME: ${{ inputs.schema_name }}
         run: |
+          # -e: exit on error, -u: error on unset variables,
+          # -o pipefail: fail if any command in a pipe fails
           set -euo pipefail
 
-          # Validate target branch
+          # Validate target branch is a legal Git branch name
           git check-ref-format --branch "$TARGET_BRANCH" >/dev/null || {
             echo "ERROR: Invalid target branch: $TARGET_BRANCH"
             exit 1
           }
 
-          # Validate directory and object names
+          # Validate directory and object names:
+          # only letters, digits, underscore and hyphen are allowed.
+          # This blocks spaces, slashes and "..", so a name can never
+          # point outside the workspace (important because STEP 3
+          # runs rm -rf on the project path).
           for name in \
             "$ROOT_NAME" \
             "$SUB_FOLDER" \
@@ -93,6 +141,7 @@ jobs:
             fi
           done
 
+          # Print the accepted parameters to the job log
           echo "=========================================="
           echo " Snowflake DCM Bootstrap Parameters"
           echo "=========================================="
@@ -105,6 +154,8 @@ jobs:
 
       # ==========================================
       # STEP 3: Create Complete Directory Structure
+      # Builds all folders, manifest.yml, the
+      # .gitignore entries and README.md files.
       # ==========================================
       - name: Create DCM Directory Structure
         shell: bash
@@ -116,20 +167,27 @@ jobs:
         run: |
           set -euo pipefail
 
-          ROOT_DIR="$GITHUB_WORKSPACE/$ROOT_NAME"
-          PROJECT_DIR="$ROOT_DIR/$SUB_FOLDER"
+          # --------------------------------------
+          # Absolute paths for every folder
+          # ($GITHUB_WORKSPACE = repo checkout root)
+          # --------------------------------------
+          ROOT_DIR="$GITHUB_WORKSPACE/$ROOT_NAME"            # <root>
+          PROJECT_DIR="$ROOT_DIR/$SUB_FOLDER"                # <root>/<sub_folder>
 
-          SOURCES_DIR="$PROJECT_DIR/sources"
-          DEFINITIONS_DIR="$SOURCES_DIR/definitions"
-          DATABASE_DIR="$DEFINITIONS_DIR/$DATABASE_NAME"
-          SCHEMA_DIR="$DATABASE_DIR/$SCHEMA_NAME"
+          SOURCES_DIR="$PROJECT_DIR/sources"                 # .../sources
+          DEFINITIONS_DIR="$SOURCES_DIR/definitions"         # .../sources/definitions
+          DATABASE_DIR="$DEFINITIONS_DIR/$DATABASE_NAME"     # .../definitions/<DB>
+          SCHEMA_DIR="$DATABASE_DIR/$SCHEMA_NAME"            # .../<DB>/<SCHEMA>
 
-          OUT_DIR="$PROJECT_DIR/out"
-          MACROS_DIR="$PROJECT_DIR/macros"
+          OUT_DIR="$PROJECT_DIR/out"                         # DCM generated output
+          MACROS_DIR="$PROJECT_DIR/macros"                   # Reusable SQL macros
 
           # --------------------------------------
           # Helper: write README.md only if missing
           # Usage: create_readme <dir> <content>
+          # - Creates the folder if needed
+          # - Never overwrites an existing README.md
+          # - Logs the path relative to the repo root
           # --------------------------------------
           create_readme() {
             local dir="$1"
@@ -153,7 +211,9 @@ jobs:
           if [[ -d "$PROJECT_DIR" ]]; then
             echo "Project folder exists: $ROOT_NAME/$SUB_FOLDER"
             echo "Deleting existing folder before re-creating..."
+            # List every file being removed (for the audit trail in the log)
             find "$PROJECT_DIR" -type f | sed "s|^$GITHUB_WORKSPACE/|  removing: |" | sort
+            # "--" stops option parsing so a name can't be read as an rm flag
             rm -rf -- "$PROJECT_DIR"
             echo "Deleted: $ROOT_NAME/$SUB_FOLDER"
           else
@@ -163,6 +223,7 @@ jobs:
           echo "Creating DCM project directories..."
 
           # Create all required directories
+          # (mkdir -p creates parents and does not fail if a folder exists)
           mkdir -p "$ROOT_DIR"
           mkdir -p "$PROJECT_DIR"
           mkdir -p "$SOURCES_DIR"
@@ -174,6 +235,8 @@ jobs:
 
           # ======================================
           # Create manifest.yml
+          # Empty placeholder; fill it in later
+          # (targets, templating values, etc.).
           # ======================================
           if [[ ! -f "$PROJECT_DIR/manifest.yml" ]]; then
             touch "$PROJECT_DIR/manifest.yml"
@@ -187,16 +250,20 @@ jobs:
           # Lines are added only if not present.
           # ======================================
           GITIGNORE_FILE="$GITHUB_WORKSPACE/.gitignore"
-          OUT_IGNORE="$ROOT_NAME/$SUB_FOLDER/out/*"
-          OUT_KEEP="!$ROOT_NAME/$SUB_FOLDER/out/README.md"
+          OUT_IGNORE="$ROOT_NAME/$SUB_FOLDER/out/*"           # ignore everything in out/
+          OUT_KEEP="!$ROOT_NAME/$SUB_FOLDER/out/README.md"    # ...except README.md
 
+          # Make sure .gitignore exists
           touch "$GITIGNORE_FILE"
 
+          # grep -qxF = quiet, whole-line, literal (no regex) match
           if ! grep -qxF "$OUT_IGNORE" "$GITIGNORE_FILE"; then
             # Make sure the file ends with a newline before appending
             if [[ -s "$GITIGNORE_FILE" && -n "$(tail -c1 "$GITIGNORE_FILE")" ]]; then
               echo "" >> "$GITIGNORE_FILE"
             fi
+            # Append a commented block: blank separator line (if the
+            # file already had content), header, ignore rule, keep rule
             {
               if [[ -s "$GITIGNORE_FILE" ]]; then echo ""; fi
               echo "# Snowflake DCM generated output: $ROOT_NAME/$SUB_FOLDER"
@@ -208,6 +275,8 @@ jobs:
             echo ".gitignore already contains: $OUT_IGNORE"
           fi
 
+          # Covers the case where the ignore rule was already there
+          # but the keep rule was missing (e.g. edited by hand)
           if ! grep -qxF "$OUT_KEEP" "$GITIGNORE_FILE"; then
             echo "$OUT_KEEP" >> "$GITIGNORE_FILE"
           fi
@@ -219,16 +288,19 @@ jobs:
           #  of its parent folders in the repo.)
           # ======================================
 
+          # Schema folder: where table/view/etc. definitions will go
           create_readme "$SCHEMA_DIR" "# $SCHEMA_NAME
 
           Snowflake schema object definitions for $DATABASE_NAME."
 
+          # out/ folder: DCM plan/deploy output (rest of folder is git-ignored)
           create_readme "$OUT_DIR" "# DCM Output
 
           This directory is reserved for generated
           DCM plan results and deployment artifacts.
           README.md is kept here so Git retains this folder."
 
+          # macros/ folder: reusable SQL macros
           create_readme "$MACROS_DIR" "# DCM Macros
 
           Store reusable SQL macros and environment
@@ -239,6 +311,8 @@ jobs:
           # subfolders) in the project without a
           # README.md gets one, so Git retains it
           # ======================================
+          # find -print0 / read -d '' handles folder names safely;
+          # a folder is a "leaf" when it has no subfolder inside it.
           while IFS= read -r -d '' dir; do
             if [[ -z "$(find "$dir" -mindepth 1 -maxdepth 1 -type d -print -quit)" ]]; then
               folder_name="$(basename "$dir")"
@@ -252,6 +326,9 @@ jobs:
 
       # ==========================================
       # STEP 4: Verify Required Directories
+      # Fails the run if anything STEP 3 should
+      # have produced is missing, so a broken
+      # structure is never committed.
       # ==========================================
       - name: Verify DCM Directory Structure
         shell: bash
@@ -266,6 +343,7 @@ jobs:
           ROOT_DIR="$GITHUB_WORKSPACE/$ROOT_NAME"
           PROJECT_DIR="$ROOT_DIR/$SUB_FOLDER"
 
+          # Files that must exist (each one also proves its folder exists)
           REQUIRED_PATHS=(
             "$PROJECT_DIR/manifest.yml"
             "$PROJECT_DIR/sources/definitions/$DATABASE_NAME/$SCHEMA_NAME/README.md"
@@ -283,7 +361,8 @@ jobs:
           done
 
           # Every leaf folder in the project must contain README.md;
-          # parent folders are retained through their children
+          # parent folders are retained through their children.
+          # All problems are reported first, then the step fails once.
           missing=0
           while IFS= read -r -d '' dir; do
             if [[ -z "$(find "$dir" -mindepth 1 -maxdepth 1 -type d -print -quit)" ]] \
@@ -314,6 +393,8 @@ jobs:
 
       # ==========================================
       # STEP 5: Display Generated Structure
+      # Prints every folder and file under the
+      # root folder to the job log for review.
       # ==========================================
       - name: Display Generated Structure
         shell: bash
@@ -324,10 +405,13 @@ jobs:
           echo " Generated DCM Project Structure"
           echo "=========================================="
 
+          # Sorted list = readable tree-like output
           find "$GITHUB_WORKSPACE/$ROOT_NAME" -print | sort
 
       # ==========================================
       # STEP 6: Commit and Push to Target Branch
+      # Commits only the DCM folder and .gitignore,
+      # then pushes directly to the selected branch.
       # ==========================================
       - name: Commit and Push Structure
         shell: bash
@@ -338,6 +422,7 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Commit as the standard GitHub Actions bot identity
           git config user.name "github-actions[bot]"
           git config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
@@ -351,12 +436,14 @@ jobs:
           find "$ROOT_NAME" -type f -name README.md -print0 \
             | xargs -0 git add -f --
 
-          # Check for changes
+          # Check for changes: commit and push only if something is staged
           if git diff --cached --quiet; then
             echo "No changes detected. Nothing to commit."
           else
             git commit -m "Bootstrap Snowflake DCM project: $SUB_FOLDER"
 
+            # Push the current commit to the target branch
+            # (branch protection rules on that branch can block this)
             git push origin "HEAD:refs/heads/$TARGET_BRANCH"
 
             echo "Successfully pushed to branch: $TARGET_BRANCH"
