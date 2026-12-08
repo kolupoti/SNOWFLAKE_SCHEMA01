@@ -1,0 +1,304 @@
+name: Snowflake DCM Bootstrap Structure
+
+on:
+  workflow_dispatch:
+    inputs:
+
+      target_branch:
+        description: "1) Target branch"
+        required: true
+        type: choice
+        default: "dev"
+        options:
+          - dev
+          - qa
+          - uat
+          - prod
+
+      root_name:
+        description: "2) Root folder name: Example DCM_RAW_DB_CDGC"
+        required: true
+        type: string
+        default: "DCM_RAW_DB_CDGC"
+
+      sub_folder:
+        description: "3) Sub folder name: Example DCM_RAW_DB_CDGC"
+        required: true
+        type: string
+        default: "DCM_RAW_DB_CDGC"
+
+      database_name:
+        description: "4) Database name: Example DCM_RAW_DB"
+        required: true
+        type: string
+        default: "DCM_RAW_DB"
+
+      schema_name:
+        description: "5) Schema name: Example CDGC"
+        required: true
+        type: string
+        default: "CDGC"
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap:
+    name: Create Snowflake DCM Project Structure
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # ==========================================
+      # STEP 1: Checkout Target Branch
+      # ==========================================
+      - name: Checkout Target Branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_branch }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      # ==========================================
+      # STEP 2: Validate Input Parameters
+      # ==========================================
+      - name: Validate Input Parameters
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          ROOT_NAME: ${{ inputs.root_name }}
+          SUB_FOLDER: ${{ inputs.sub_folder }}
+          DATABASE_NAME: ${{ inputs.database_name }}
+          SCHEMA_NAME: ${{ inputs.schema_name }}
+        run: |
+          set -euo pipefail
+
+          # Validate target branch
+          git check-ref-format --branch "$TARGET_BRANCH" >/dev/null || {
+            echo "ERROR: Invalid target branch: $TARGET_BRANCH"
+            exit 1
+          }
+
+          # Validate directory and object names
+          for name in \
+            "$ROOT_NAME" \
+            "$SUB_FOLDER" \
+            "$DATABASE_NAME" \
+            "$SCHEMA_NAME"
+          do
+            if [[ ! "$name" =~ ^[A-Za-z0-9_-]+$ ]]; then
+              echo "ERROR: Invalid input: $name"
+              echo "Allowed characters: letters, numbers, underscore and hyphen."
+              exit 1
+            fi
+          done
+
+          echo "=========================================="
+          echo " Snowflake DCM Bootstrap Parameters"
+          echo "=========================================="
+          echo "1) Target branch : $TARGET_BRANCH"
+          echo "2) Root folder   : $ROOT_NAME"
+          echo "3) Sub folder    : $SUB_FOLDER"
+          echo "4) Database name : $DATABASE_NAME"
+          echo "5) Schema name   : $SCHEMA_NAME"
+          echo "=========================================="
+
+      # ==========================================
+      # STEP 3: Create Complete Directory Structure
+      # ==========================================
+      - name: Create DCM Directory Structure
+        shell: bash
+        env:
+          ROOT_NAME: ${{ inputs.root_name }}
+          SUB_FOLDER: ${{ inputs.sub_folder }}
+          DATABASE_NAME: ${{ inputs.database_name }}
+          SCHEMA_NAME: ${{ inputs.schema_name }}
+        run: |
+          set -euo pipefail
+
+          ROOT_DIR="$GITHUB_WORKSPACE/$ROOT_NAME"
+          PROJECT_DIR="$ROOT_DIR/$SUB_FOLDER"
+
+          SOURCES_DIR="$PROJECT_DIR/sources"
+          DEFINITIONS_DIR="$SOURCES_DIR/definitions"
+          DATABASE_DIR="$DEFINITIONS_DIR/$DATABASE_NAME"
+          SCHEMA_DIR="$DATABASE_DIR/$SCHEMA_NAME"
+
+          OUT_DIR="$PROJECT_DIR/out"
+          MACROS_DIR="$PROJECT_DIR/macros"
+
+          # --------------------------------------
+          # Helper: write README.md only if missing
+          # Usage: create_readme <dir> <content>
+          # --------------------------------------
+          create_readme() {
+            local dir="$1"
+            local content="$2"
+            mkdir -p "$dir"
+            if [[ ! -f "$dir/README.md" ]]; then
+              printf '%s\n' "$content" > "$dir/README.md"
+              echo "Created: ${dir#"$GITHUB_WORKSPACE/"}/README.md"
+            else
+              echo "Exists : ${dir#"$GITHUB_WORKSPACE/"}/README.md"
+            fi
+          }
+
+          echo "Creating DCM project directories..."
+
+          # Create all required directories
+          mkdir -p "$ROOT_DIR"
+          mkdir -p "$PROJECT_DIR"
+          mkdir -p "$SOURCES_DIR"
+          mkdir -p "$DEFINITIONS_DIR"
+          mkdir -p "$DATABASE_DIR"
+          mkdir -p "$SCHEMA_DIR"
+          mkdir -p "$OUT_DIR"
+          mkdir -p "$MACROS_DIR"
+
+          # ======================================
+          # Create manifest.yml
+          # ======================================
+          if [[ ! -f "$PROJECT_DIR/manifest.yml" ]]; then
+            touch "$PROJECT_DIR/manifest.yml"
+          fi
+
+          # ======================================
+          # README.md in leaf folders only
+          # (Git does not track empty folders. A file
+          #  in a leaf folder keeps that folder AND all
+          #  of its parent folders in the repo.)
+          # ======================================
+
+          create_readme "$SCHEMA_DIR" "# $SCHEMA_NAME
+
+          Snowflake schema object definitions for $DATABASE_NAME."
+
+          create_readme "$OUT_DIR" "# DCM Output
+
+          This directory is reserved for generated
+          DCM plan results and deployment artifacts.
+          README.md is kept here so Git retains this folder."
+
+          create_readme "$MACROS_DIR" "# DCM Macros
+
+          Store reusable SQL macros and environment
+          transformations in this directory."
+
+          # ======================================
+          # Safety net: any other leaf folder (no
+          # subfolders) under the root without a
+          # README.md gets one, so Git retains it
+          # ======================================
+          while IFS= read -r -d '' dir; do
+            if [[ -z "$(find "$dir" -mindepth 1 -maxdepth 1 -type d -print -quit)" ]]; then
+              folder_name="$(basename "$dir")"
+              create_readme "$dir" "# $folder_name
+
+          README.md added to retain this folder in Git."
+            fi
+          done < <(find "$ROOT_DIR" -type d -not -path '*/.git*' -print0)
+
+          echo "DCM directory structure created successfully."
+
+      # ==========================================
+      # STEP 4: Verify Required Directories
+      # ==========================================
+      - name: Verify DCM Directory Structure
+        shell: bash
+        env:
+          ROOT_NAME: ${{ inputs.root_name }}
+          SUB_FOLDER: ${{ inputs.sub_folder }}
+          DATABASE_NAME: ${{ inputs.database_name }}
+          SCHEMA_NAME: ${{ inputs.schema_name }}
+        run: |
+          set -euo pipefail
+
+          ROOT_DIR="$GITHUB_WORKSPACE/$ROOT_NAME"
+          PROJECT_DIR="$ROOT_DIR/$SUB_FOLDER"
+
+          REQUIRED_PATHS=(
+            "$PROJECT_DIR/manifest.yml"
+            "$PROJECT_DIR/sources/definitions/$DATABASE_NAME/$SCHEMA_NAME/README.md"
+            "$PROJECT_DIR/out/README.md"
+            "$PROJECT_DIR/macros/README.md"
+          )
+
+          for path in "${REQUIRED_PATHS[@]}"; do
+            if [[ ! -f "$path" ]]; then
+              echo "ERROR: Missing required file: $path"
+              exit 1
+            fi
+
+            echo "Verified: ${path#"$GITHUB_WORKSPACE/"}"
+          done
+
+          # Every leaf folder (no subfolders) must contain README.md;
+          # parent folders are retained through their children
+          missing=0
+          while IFS= read -r -d '' dir; do
+            if [[ -z "$(find "$dir" -mindepth 1 -maxdepth 1 -type d -print -quit)" ]] \
+               && [[ ! -f "$dir/README.md" ]]; then
+              echo "ERROR: Leaf folder has no README.md: ${dir#"$GITHUB_WORKSPACE/"}"
+              missing=1
+            fi
+          done < <(find "$ROOT_DIR" -type d -not -path '*/.git*' -print0)
+
+          if [[ "$missing" -ne 0 ]]; then
+            exit 1
+          fi
+
+          echo "All required directories and files verified."
+
+      # ==========================================
+      # STEP 5: Display Generated Structure
+      # ==========================================
+      - name: Display Generated Structure
+        shell: bash
+        env:
+          ROOT_NAME: ${{ inputs.root_name }}
+        run: |
+          echo "=========================================="
+          echo " Generated DCM Project Structure"
+          echo "=========================================="
+
+          find "$GITHUB_WORKSPACE/$ROOT_NAME" -print | sort
+
+      # ==========================================
+      # STEP 6: Commit and Push to Target Branch
+      # ==========================================
+      - name: Commit and Push Structure
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          ROOT_NAME: ${{ inputs.root_name }}
+          SUB_FOLDER: ${{ inputs.sub_folder }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Stage generated DCM structure
+          git add -- "$ROOT_NAME"
+
+          # Force-add README.md files so folders are retained
+          # even if a .gitignore excludes them (e.g. out/)
+          find "$ROOT_NAME" -type f -name README.md -print0 \
+            | xargs -0 git add -f --
+
+          # Check for changes
+          if git diff --cached --quiet; then
+            echo "No changes detected. Nothing to commit."
+          else
+            git commit -m "Bootstrap Snowflake DCM project: $SUB_FOLDER"
+
+            git push origin "HEAD:refs/heads/$TARGET_BRANCH"
+
+            echo "Successfully pushed to branch: $TARGET_BRANCH"
+          fi
+
+          echo "=========================================="
+          echo " DCM Bootstrap Completed Successfully"
+          echo " Target Branch: $TARGET_BRANCH"
+          echo "=========================================="
