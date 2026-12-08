@@ -91,7 +91,8 @@ jobs:
       # folders are created on top of it.
       # ==========================================
       - name: Checkout Target Branch
-        uses: actions/checkout@v4
+        # v6 runs natively on Node.js 24 (v4 targets the deprecated Node.js 20)
+        uses: actions/checkout@v6
         with:
           ref: ${{ inputs.target_branch }}   # Branch chosen in the pick list
           fetch-depth: 0                     # Full history (needed for a clean push)
